@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Aiko Janitor
 // @namespace    aiko.janitor
-// @version      1.2.0
+// @version      1.3.0
 // @description  Janitor AI 自动重试、连续续写。单击小 Aiko 打开设置，双击开关。
 // @match        https://janitorai.com/*
 // @match        https://www.janitorai.com/*
@@ -46,6 +46,7 @@
     next: 'button[class*="botChoiceButton"][class*="_right_"]',
     directReroll: '[data-action="reroll"], [data-testid="reroll-response"]',
     resume: '[data-action="continue"], [data-action="continue-generation"], [data-testid="continue"], [data-testid="continue-button"], [data-testid="continue-generation"], [class*="continueButton" i], [class*="continueGeneration" i]',
+    choiceWrapper: '[class*="botMessageControlWrapper"]',
     more: 'button[class*="scrollToBottomButton"]',
     send: 'button[class*="_sendButton_"], button[data-action="send"]',
     stop: 'button[class*="_stopButton_"], button[data-action="stop"]',
@@ -57,11 +58,24 @@
   const RETRY_ICON = /^M256 48C141\.6 48 48 141\.6 48 256s93\.6 208 208 208.*zm112 194h-98/i;
   const RETRY_LABEL = /^(?:re[\s-]?generate(?: (?:the )?last (?:answer|reply|response))?|re[\s-]?try(?: (?:generation|(?:last|failed|this) (?:request|message|reply)))?|try again|重新生成(?:上一[个個条條次](?:回答|回复|回覆|答案)|最后一[个条次](?:回答|回复|答案))?|重新產生(?:上一[個條]回覆)?|(?:重新|再次)?(?:重试|重試|尝试|嘗試)(?:生成|回复|回覆)?)$/i;
   const REROLL_LABEL = /^(?:re-?roll(?: (?:response|reply))?|(?:generate|create) (?:a |another |new )+(?:reply|response|answer)|re-?generate (?:response|reply|answer)|重抽(?:回复|回覆)?|生成(?:新|另一[个条則])(?:回复|回答|回覆)|重新生成(?:回复|回答|回覆))$/i;
-  const NEXT_LABEL = /^(?:next(?:\s*[-—·].*)?|下一[步条條則页頁個个](?:[-—·].*)?)$/i;
+  const NEXT_LABEL = /^(?:next(?:\s*[-—·].*)?|下一[步条條則页頁個个](?:[-—·].*)?|weiter|suivant|siguiente|próximo|próxima|次へ|다음|dalej|tālāk|далее)$/i;
+  const CONTINUE_ICON = /^M500\.5\s+231\.4l-192-160/i;
+  const CONTINUE_NAMES = new Set([
+    'continue this message', 'continue', 'continue generating', 'continue generation', 'continue response',
+    'continue reply', 'continue writing', 'continue chat', 'continue the response', 'continue message',
+    '继续这条消息', '继续', '继续消息', '继续生成', '继续回复', '继续回答', '续写',
+    '繼續這條消息', '繼續', '繼續消息', '繼續生成', '繼續回覆', '繼續回覆', '續寫',
+    'diese nachricht fortsetzen', 'weiter', 'continuar este mensaje', 'continuar', 'continuar esta mensagem',
+    'continuer ce message', 'continuer', 'このメッセージを続ける', '続ける', '이 메시지 이어가기', '계속',
+    'turpināt šo ziņojumu', 'turpināt', 'kontynuuj tę wiadomość', 'kontynuuj', 'продолжить это сообщение', 'продолжить',
+  ]);
+  const NON_CONTINUE_PARENT = UI.choice + ', ' + UI.choiceWrapper + ', '
+    + UI.composer + ', nav, [data-chat-header], [role="dialog"], [role="menu"], [data-sonner-toast], [role="alert"], [role="tooltip"]';
   const STOP_LABEL = /^(?:stop(?: generating| generation)?|cancel|取消|停止(?:生成)?)$/i;
   const SEND_LABEL = /^(?:send(?: message)?|发送(?:消息)?|傳送|發送)$/i;
   // Some interrupted streams are announced as an informational toast by the site.
-  const INTERRUPTED_NOTICE = /connection (?:dropped|lost)|tap (?:to )?continue|(?:连接|連線)中[断斷]|(?:點擊|点击).{0,3}[继续繼續]{2}.{0,8}(?:生成|中断|中斷)/i;
+  const INTERRUPTED_NOTICE = /connection (?:dropped|lost)|tap (?:to )?continue|reply hit the output-token limit|(?:连接|連線)中[断斷]|(?:點擊|点击).{0,4}[继续繼續]{2}|token 上限|Token 上限/i;
+  const LENGTH_LIMIT_NOTICE = /output-token limit|token 上限|Token 上限/i;
   const FAILURE_IN_STATUS = /\b(?:error|failed|failure|exception|unavailable|unauthorized|forbidden|timed out|too many requests|HTTP\s+[45]\d\d)\b|发生错误|發生錯誤|失败|失敗|出错|出錯|エラー/i;
 
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -123,9 +137,17 @@
   }
 
   function isContinueButton(button) {
-    if (button.closest('nav, [role="dialog"], [data-chat-header], [data-sonner-toast], [role="alert"]')) return false;
-    return button.matches(UI.resume)
-      || labelsMatch(button, /^(?:continue(?: (?:generating|generation|response|reply|message|writing|chat|the response))?|(?:继续|繼續)(?:生成|回复|回覆|回答|写作)?|续写|續寫)[.。…]*$/i);
+    if (!button || button.closest(NON_CONTINUE_PARENT) || button.matches(UI.stop)) return false;
+    if (button.matches(UI.resume)) return true;
+    const labels = [button.getAttribute('aria-label'), button.getAttribute('title'), button.textContent];
+    if (labels.some((label) => label && label.length < 60 && CONTINUE_NAMES.has(normalizeText(label).toLowerCase()))) return true;
+    const path = button.querySelector('svg path');
+    return Boolean(path && CONTINUE_ICON.test(path.getAttribute('d') || '')
+      && button.closest('[class*="messageFooter"], [class*="messageBody"], [class*="controlPanel"]'));
+  }
+
+  function isStopButton(button) {
+    return button.matches(UI.stop) || (button.closest(UI.composer) && labelsMatch(button, STOP_LABEL));
   }
 
   function isRetryButton(button) {
@@ -186,6 +208,14 @@
       || labelsMatch(button, REROLL_LABEL));
     const retry = findButton(controls, (button) => !button.closest(UI.choices) && isRetryButton(button));
     const reroll = usable(direct) ? direct : (variants && variants.current === variants.count ? next : null);
+    let activeItem = last || null;
+    const slider = choices?.querySelector(UI.slider);
+    if (slider) {
+      const slides = Array.from(slider.children)
+        .map((el) => el.matches?.(UI.message) ? el : el.querySelector?.(UI.message)).filter(Boolean);
+      if (slides.length) activeItem = slides[clamp((variants?.current || 1) - 1, 0, slides.length - 1)];
+    }
+    const continueButton = findButton(chatControls(activeItem || scope), (button) => isContinueButton(button));
     const indexText = row?.getAttribute('data-item-index') ?? row?.getAttribute('data-index');
     const index = indexText && /^\d+$/.test(indexText) ? Number(indexText) : null;
     const messageId = row?.getAttribute('data-message-id') || last?.getAttribute('data-message-id');
@@ -196,7 +226,7 @@
     const stop = shownElement(composer || layout, UI.stop) || (composer &&
       findButton(Array.from(composer.querySelectorAll('button')), (button) => labelsMatch(button, STOP_LABEL)));
     return {
-      composer, layout, row, index, messageId, variants, choices, retry, reroll, next, jump, needsJump,
+      composer, layout, row, activeItem, index, messageId, variants, choices, continue: continueButton, retry, reroll, next, jump, needsJump,
       busy: usable(stop) || Boolean(row?.matches('[aria-busy="true"]') || row?.querySelector(UI.message + '[aria-busy="true"]')),
     };
   }
@@ -306,72 +336,149 @@
     return Boolean(before.row && view.row && !sameTurn(before, view));
   }
 
-  function replyLength(view) {
-    const content = view.row?.querySelectorAll('[data-message-content], .markdown-body, .markdown, [class*="_markdown_"]');
-    if (!content?.length) {
-      const messages = view.row?.querySelectorAll(UI.message);
-      const message = messages?.[(view.variants?.current || 1) - 1] || messages?.[0];
-      return (message || view.row?.closest(UI.message))?.textContent.length ?? null;
-    }
-    const selected = content[(view.variants?.current || 1) - 1] || content[0];
-    return selected.textContent.length;
+  function proseText(item) {
+    if (!item) return '';
+    const nodes = Array.from(item.querySelectorAll('p, pre')).filter((node) =>
+      !node.closest('footer, button, [role="button"], [class*="messageFooter"], [class*="sources"]'));
+    if (nodes.length) return normalizeText(nodes.map((node) => node.textContent).join(' '));
+    const clone = item.cloneNode(true);
+    clone.querySelectorAll('button, svg, footer, [class*="messageFooter"], [class*="messageControls"], '
+      + '[class*="messageAvatar"], [class*="nameContainer"], [role="status"]').forEach((node) => node.remove());
+    return normalizeText(clone.textContent);
   }
 
-  function sameReply(target, view) {
-    if (target.messageId && view.messageId && target.messageId !== view.messageId) return false;
-    if (target.current && view.variants?.current && target.current !== view.variants.current) return false;
-    return sameTurn(target, view);
+  function continueIn(target) {
+    if (!target?.isConnected) return null;
+    return findButton(chatControls(target), (button) => isContinueButton(button));
   }
 
-  function continueControl(view) {
-    const candidates = chatControls(view.layout).filter((button) => {
-      if (!isContinueButton(button) || !usable(button)) return false;
-      const row = button.closest(UI.row) || button.closest(UI.choices) || button.closest(UI.message);
-      return !row || row === view.row || view.row?.contains(row);
-    });
-    return candidates.length === 1 ? candidates[0] : null;
-  }
-
-  function finishContinuation(text) {
+  function stopContinuation(message) {
     clearTimer();
+    continuation = null;
     pending = null;
     inFlight = null;
     attempts = 0;
-    // Ignore late errors for this operation until the next explicit user action.
-    continuation = { finished: true };
-    status('on', text);
+    if (message) status('on', message);
+    else idleStatus();
   }
 
-  function continuationSucceeded(view) {
+  function scheduleContinue(ms) {
     clearTimer();
-    attempts = 0;
-    inFlight = null;
-    if (!continuation.remaining) return finishContinuation('续写已完成');
-    continuation.remaining -= 1;
-    continuation.length = replyLength(view);
-    pending = { nextContinue: true, jumped: false };
-    scheduleTick();
+    nextTickAt = Date.now() + ms;
+    tickTimer = setTimeout(continueTick, ms);
   }
 
-  // A failed partial stream can also grow the message. Let the toolbar and
-  // error toast settle before counting a successful completion.
-  function checkContinuation(mutations) {
-    if (!continuation || continuation.finished || pending) return;
-    // Unrelated animation and toast mutations must not postpone completion.
-    if (mutations && tickTimer && !mutations.some(({ target }) =>
-      continuation.row?.contains(target) || continuation.composer?.contains(target))) return;
+  function retryCountdownLabel(ms) {
+    return (ms < 100 ? '' : Math.ceil(ms / 1000) + ' 秒后') + '重试继续';
+  }
+
+  function scheduleContinueRetry() {
+    if (!continuation) return;
+    if (!continuation.auto && config.mode === 'reroll') {
+      return stopContinuation('续写失败 · 当前为只重抽模式，未执行重抽');
+    }
+    if (!continuation.auto && config.limit !== UNLIMITED_RETRIES && attempts >= config.limit) {
+      continuation.phase = 'stoppedLimit';
+      return status('warn', '已达本轮重试上限 · 调高次数或点继续');
+    }
+    const wait = delayMs();
+    continuation.phase = 'retryWait';
+    continuation.dueAt = Date.now() + wait;
+    status('wait', '续写失败 · ' + retryCountdownLabel(wait));
+    scheduleContinue(Math.max(wait, 50));
+  }
+
+  function visibleErrorNotices() {
+    return Array.from(document.querySelectorAll(UI.typedError + ', [data-sonner-toast][data-type="error"]')).filter((el) => errorNotice(el));
+  }
+
+  function startContinueAttempt(button, textLength) {
+    if (continuation.phase === 'retryWait') attempts += 1;
+    continuation.phase = 'streaming';
+    continuation.baseNotices = new Set(visibleErrorNotices());
+    continuation.attemptBaseLen = textLength;
+    continuation.attemptStartedAt = Date.now();
+    continuation.lastLen = textLength;
+    continuation.lastChangeAt = continuation.attemptStartedAt;
+    continuation.sawBusy = false;
+    status('wait', continuation.remaining > 0
+      ? '正在续写 · 本次成功后还需继续 ' + continuation.remaining + ' 次'
+      : (continuation.auto ? '正在续写' : '续写中 · 报错自动重试继续'));
+    button.click();
+    scheduleContinue(400);
+  }
+
+  function continueTick() {
     clearTimer();
-    tickTimer = setTimeout(() => {
-      clearTimer();
-      syncRoute();
-      if (!continuation || continuation.finished || pending || !config.enabled) return;
-      const view = readChat();
-      if (view.busy || view.needsJump || !view.row) return;
-      if (!sameReply(continuation, view)) return finishContinuation('回复已切换 · 已取消续写');
-      if (continuation.length !== null && replyLength(view) > continuation.length) {
-        continuationSucceeded(view);
+    syncRoute();
+    if (!continuation || !config.enabled || !route) return stopContinuation();
+
+    if (!continuation.auto && config.mode === 'reroll') {
+      return stopContinuation('只重抽模式 · 未接管续写');
+    }
+
+    const view = readChat();
+    let target = continuation.item?.isConnected ? continuation.item : null;
+    if (!target || !target.closest(UI.main)) {
+      if (view.activeItem && (continuation.index === null || view.index === null || view.index === continuation.index)) {
+        target = view.activeItem;
+        continuation.item = target;
+      } else {
+        status('wait', '正在定位原回复...');
+        if (view.jump && usable(view.jump)) view.jump.click();
+        return scheduleContinue(1000);
       }
-    }, 550);
+    }
+
+    const button = continueIn(target);
+    const textLength = proseText(target).length;
+
+    if (continuation.phase === 'retryWait' || continuation.phase === 'chainWait') {
+      const remaining = continuation.dueAt - Date.now();
+      if (remaining > 0) {
+        if (continuation.phase === 'retryWait') status('wait', '续写失败 · ' + retryCountdownLabel(remaining));
+        else status('wait', '续写成功 · 准备下一次继续...');
+        return scheduleContinue(Math.min(Math.max(remaining, 60), 500));
+      }
+      if (view.busy || manualPress?.button.isConnected) {
+        status('wait', view.busy ? '等候当前生成结束' : '等候手动操作完成');
+        return scheduleContinue(500);
+      }
+      if (usable(button)) return startContinueAttempt(button, textLength);
+      status('wait', '等候继续按钮可用');
+      return scheduleContinue(700);
+    }
+
+    if (continuation.phase === 'watching') return;
+    if (continuation.phase !== 'streaming') return;
+
+    if (view.busy) continuation.sawBusy = true;
+    if (textLength !== continuation.lastLen) {
+      continuation.lastLen = textLength;
+      continuation.lastChangeAt = Date.now();
+    }
+    const now = Date.now();
+    const ended = !view.busy && (continuation.sawBusy || now - continuation.attemptStartedAt >= 2500);
+    if (!ended) return scheduleContinue(450);
+
+    const quietFor = now - continuation.lastChangeAt;
+    const hasFreshError = visibleErrorNotices().some((el) => !continuation.baseNotices?.has(el));
+    if (!view.busy && !hasFreshError && textLength > continuation.attemptBaseLen && quietFor >= 1200) {
+      attempts = 0;
+      if (continuation.remaining > 0) {
+        continuation.completed += 1;
+        continuation.remaining -= 1;
+        continuation.phase = 'chainWait';
+        continuation.dueAt = now + 800;
+        status('wait', '续写成功 (' + continuation.completed + '/' + continuation.total + ') · 准备下一次继续');
+        return scheduleContinue(800);
+      }
+      continuation.phase = 'watching';
+      status('on', continuation.auto ? '续写完成' : '续写完成 · 再报错仍只重试继续');
+      return;
+    }
+    if (quietFor >= 2600) return scheduleContinueRetry();
+    scheduleContinue(400);
   }
 
   function manualAction(isSend = false) {
@@ -388,10 +495,10 @@
     if (!event.isTrusted || !route || !isElement(event.target) || event.target === host) return null;
     const button = event.target.closest('button, [role="button"]');
     if (!usable(button) || button.closest(UI.prose)) return null;
-    if (isContinueButton(button) || button.matches([UI.stop, UI.choice, UI.directReroll].join(', ')) || isComposerSend(button)
+    if (isContinueButton(button) || isStopButton(button)
+      || button.matches([UI.choice, UI.directReroll].join(', ')) || isComposerSend(button)
       || isRetryButton(button) || labelsMatch(button, REROLL_LABEL)
-      || (button.closest(UI.composer) && labelsMatch(button, STOP_LABEL))
-      || (labelsMatch(button, NEXT_LABEL) && readChat().next === button)) return button;
+      || (labelsMatch(button, NEXT_LABEL) && (button.closest(UI.choices) || button === readChat().next))) return button;
     return null;
   }
 
@@ -404,7 +511,7 @@
   function resumeAfterPress() {
     if (!manualPress) return;
     clearManualPress();
-    scheduleTick();
+    if (pending) scheduleTick();
   }
 
   function beginManualPress(event) {
@@ -427,22 +534,35 @@
     manualPress.releaseTimer = setTimeout(resumeAfterPress, event.pointerType === 'touch' ? 350 : 0);
   }
 
+  function beginContinuation(item, index) {
+    manualAction();
+    if (!config.enabled) return;
+    const textLength = proseText(item).length;
+    continuation = {
+      item, index, phase: 'streaming', baseNotices: new Set(visibleErrorNotices()),
+      attemptBaseLen: textLength, attemptStartedAt: Date.now(), lastLen: textLength, lastChangeAt: Date.now(),
+      sawBusy: false, remaining: config.extra, total: config.extra, completed: 0, auto: config.extra > 0,
+      dueAt: 0, notice: null,
+    };
+    status('wait', config.extra > 0
+      ? '正在续写 · 成功后还需继续 ' + config.extra + ' 次'
+      : '续写中 · 报错自动重试继续');
+    scheduleContinue(350);
+  }
+
   function observeManualClick(event) {
     const button = manualControl(event);
     if (!button) return;
-    if (continuation && (button.matches(UI.stop) || labelsMatch(button, STOP_LABEL))) {
-      clearManualPress();
-      return finishContinuation('已停止续写');
+    if (isStopButton(button)) {
+      const active = Boolean(continuation);
+      manualAction();
+      if (active) status('on', '已手动停止续写');
+      return;
     }
-    if (!isContinueButton(button) || !config.enabled) return manualAction(Boolean(isComposerSend(button)));
-    manualAction();
-    const view = readChat();
-    continuation = {
-      row: view.row, composer: view.composer, index: view.index, messageId: view.messageId,
-      current: view.variants?.current, length: replyLength(view), remaining: config.extra,
-      unlimited: config.extra > 0,
-    };
-    status('wait', '正在续写 · 成功后再继续 ' + config.extra + ' 次');
+    if (isContinueButton(button)) {
+      return beginContinuation(button.closest(UI.message) || readChat().activeItem, readChat().index);
+    }
+    manualAction(Boolean(isComposerSend(button)));
   }
 
   function observeEnter(event) {
@@ -454,7 +574,7 @@
   }
 
   function retryLimitReached() {
-    return !continuation?.unlimited && config.limit !== UNLIMITED_RETRIES && attempts >= config.limit;
+    return config.limit !== UNLIMITED_RETRIES && attempts >= config.limit;
   }
 
   function scheduleTick(delay = 0) {
@@ -479,22 +599,23 @@
     // Sonner may mount an empty title and fill it on a later render.
     if (!replayVisible && previous && previous.id === id && (!previous.message || previous.message === notice.message
       || notice.message.startsWith(previous.message + ' '))) return;
-    if (!config.enabled || !route || continuation?.finished) return;
-    if (continuation) clearTimer();
-    if (pending?.nextContinue) {
-      continuation.remaining += 1;
-      pending = null;
-    }
-    if (pending) {
-      pending.notice = element;
-      if (continuation) scheduleTick();
+    if (!config.enabled || !route) return;
+
+    if (continuation) {
+      // Only genuine stream failures trigger a retry. Informational toasts
+      // (copied text, token-limit reached) never restart a finished chunk.
+      const isHardError = element.matches(UI.typedError)
+        || ['error'].includes((element.dataset.type || element.dataset.status || '').toLowerCase())
+        || (FAILURE_IN_STATUS.test(notice.message) && !INTERRUPTED_NOTICE.test(notice.message) && !LENGTH_LIMIT_NOTICE.test(notice.message));
+      const interrupted = INTERRUPTED_NOTICE.test(notice.message) && !LENGTH_LIMIT_NOTICE.test(notice.message);
+      if ((isHardError || interrupted) && continuation.phase !== 'chainWait') {
+        continuation.notice = element;
+        scheduleContinueRetry();
+      }
       return;
     }
+
     const view = readChat();
-    if (continuation && view.row && !view.needsJump && sameReply(continuation, view)) {
-      // Partial output before the error can still need a continuation.
-      continuation.length = replyLength(view) ?? continuation.length;
-    }
     const kind = view.retry ? 'retry' : (view.choices || view.reroll ? 'reroll' : '');
     // If the next attempt is already busy, retain its starting turn so a late
     // notification cannot reroll a response that subsequently succeeds.
@@ -511,11 +632,6 @@
 
   function chooseAction(view, notice) {
     if (view.busy) return null;
-    if (continuation) {
-      if (view.needsJump || !sameReply(continuation, view)) return null;
-      const button = continueControl(view);
-      return button ? { kind: 'continue', button } : null;
-    }
     if (config.mode !== 'reroll') {
       if (!view.needsJump && usable(view.retry)) return { kind: 'retry', button: view.retry };
       if (notice?.isConnected && errorNotice(notice)) {
@@ -533,50 +649,25 @@
 
   function tick() {
     clearTimer();
+    if (continuation) return;
     syncRoute();
     if (!pending || !config.enabled || !route) return;
     if (retryLimitReached()) return status('warn', '已达本轮重试上限 · 调高次数可继续');
-    if (continuation && !continuation.unlimited && config.mode === 'reroll') {
-      return finishContinuation('只重抽模式 · 已跳过续写');
-    }
-    const kind = continuation ? 'continue' : config.mode;
-    const remaining = pending.nextContinue ? 0 : pending.failedAt + delayMs() - Date.now();
+    const remaining = pending.failedAt + delayMs() - Date.now();
     if (remaining > 0) {
-      status('wait', Math.ceil(remaining / 1000) + ' 秒后' + actionName(kind));
+      status('wait', Math.ceil(remaining / 1000) + ' 秒后' + actionName(config.mode));
       scheduleTick(Math.min(remaining, 1000));
       return;
     }
     if (manualPress?.button.isConnected) return status('wait', '等候手动操作完成');
 
     const view = readChat();
-    if (continuation && !view.busy && !view.needsJump && view.row) {
-      if (!sameReply(continuation, view)) {
-        return finishContinuation('回复已切换 · 已取消续写');
-      }
-      if (continuation.length !== null && replyLength(view) > continuation.length) {
-        if (pending.nextContinue) continuation.remaining += 1;
-        pending = null;
-        return checkContinuation();
-      }
-    }
-    if (!continuation && replyArrived(pending.before, view)) {
+    if (replyArrived(pending.before, view)) {
       resetChain();
       return status('on', '回复已生成 · 等候下次报错');
     }
     const action = chooseAction(view, pending.notice);
     if (action) {
-      if (continuation) {
-        if (!pending.nextContinue) attempts += 1;
-        continuation.notice = pending.notice;
-        continuation.row = view.row;
-        continuation.composer = view.composer;
-        pending = null;
-        continuation.length = replyLength(view);
-        const progress = attempts ? '重试第 ' + attempts + ' 次' : '成功后再继续 ' + continuation.remaining + ' 次';
-        status('wait', '正在续写 · ' + progress);
-        action.button.click();
-        return;
-      }
       const notice = pending.notice;
       pending = null;
       attempts += 1;
@@ -592,7 +683,7 @@
       view.jump.click();
     }
     const current = view.variants?.current;
-    if (!continuation && config.mode !== 'retry' && !view.busy && !view.needsJump && !sameTurn(previousSend, view)
+    if (config.mode !== 'retry' && !view.busy && !view.needsJump && !sameTurn(previousSend, view)
       && usable(view.next) && Number.isInteger(current) && current >= 1 && current < view.variants.count) {
       status('wait', '前往最后一个回复版本 · ' + current + '/' + view.variants.count);
       if (pending.lastChoice !== current) {
@@ -600,7 +691,7 @@
         view.next.click();
       }
     } else {
-      status('wait', '等候' + actionName(kind) + '按钮可用');
+      status('wait', '等候' + actionName(config.mode) + '按钮可用');
     }
     // Changes to the toolbar wake the job immediately. This fallback also catches CSS-only changes.
     scheduleTick(1000);
@@ -614,7 +705,7 @@
   }
 
   function cancelPending() {
-    if (continuation && !continuation.finished) return finishContinuation('已取消后续续写');
+    if (continuation) return stopContinuation('已取消后续自动续写');
     if (!pending) return;
     clearTimer();
     pending = null;
@@ -636,8 +727,19 @@
         syncRoute();
         scanCurrentNotices(true);
       }
-    } else if (continuation?.unlimited && config.extra === 0) {
-      finishContinuation('已取消后续续写');
+    } else if (continuation) {
+      if (config.extra === 0 && continuation.auto) {
+        stopContinuation('自动继续已关闭');
+      } else {
+        continuation.remaining = config.extra;
+        continuation.total = Math.max(continuation.total || 0, config.extra);
+        continuation.auto = config.extra > 0;
+        if (continuation.phase === 'retryWait') {
+          const wait = delayMs();
+          continuation.dueAt = Date.now() + wait;
+          scheduleContinue(wait);
+        }
+      }
     } else if (pending && (config.mode !== old.mode || config.delay !== old.delay
       || config.seconds !== old.seconds || config.limit !== old.limit)) {
       scheduleTick();
@@ -690,15 +792,15 @@
     const observer = new MutationObserver((mutations) => {
       syncRoute();
       if (manualPress && !manualPress.button.isConnected) resumeAfterPress();
-      checkContinuation(mutations);
       // Token updates inside prose cannot be notices or toolbar changes.
-      const changes = mutations.filter((change) => change.type !== 'characterData'
+      const changes = continuation ? mutations : mutations.filter((change) => change.type !== 'characterData'
         || !change.target.parentElement?.closest(UI.prose));
-      if (!changes.length) return;
-      for (const notice of collectNotices(changes)) onNotice(notice);
-      if (pending && !manualPress && !retryLimitReached()
-        && (pending.nextContinue || Date.now() >= pending.failedAt + delayMs())) scheduleTick(32);
-      if (inFlight && !resultFrame) {
+      if (changes.length) {
+        for (const notice of collectNotices(changes)) onNotice(notice);
+      }
+      if (continuation?.phase === 'streaming' && !tickTimer) scheduleContinue(500);
+      if (!continuation && pending && !manualPress && !retryLimitReached() && Date.now() >= pending.failedAt + delayMs()) scheduleTick(32);
+      if (inFlight && !continuation && !resultFrame) {
         resultFrame = requestAnimationFrame(() => {
           resultFrame = 0;
           if (!inFlight) return;
@@ -744,7 +846,7 @@
       if (document.hidden) resumeAfterPress();
       syncRoute();
       if (route && config.enabled) scanCurrentNotices();
-      checkContinuation();
+      if (continuation && !tickTimer) scheduleContinue(100);
       scheduleTick();
     }
     document.addEventListener('visibilitychange', wakePage);
@@ -1139,8 +1241,8 @@
     const opacityValue = get('.opacity-value');
     const choices = Array.from(shadow.querySelectorAll('[data-setting]'));
     const modeDescriptions = {
-      auto: '续写失败时只点继续，其他情况按对话状态重试或重抽。',
-      retry: '上一条发送成功、还没收到回复时重试。',
+      auto: '手动点继续后报错只重试继续，不会重抽。',
+      retry: '只重试失败消息。手动点继续后报错，仍只重试继续。',
       reroll: '在最后一个版本上，用右箭头生成新回复。',
     };
     let tapTimer = 0;
@@ -1183,7 +1285,7 @@
       orb.style.setProperty('--orb-opacity', displayedOpacity / 100);
       power.setAttribute('aria-checked', String(config.enabled));
       if (statusText.textContent !== currentStatus.text) statusText.textContent = currentStatus.text;
-      cancel.hidden = !pending && (!continuation || continuation.finished);
+      cancel.hidden = !pending && !continuation;
       if (shadow.activeElement !== extra) extra.value = String(config.extra);
       extraValue.textContent = extra.value === '0' ? '关闭' : extra.value + ' 次';
       seconds.parentElement.hidden = config.delay !== 'custom';
